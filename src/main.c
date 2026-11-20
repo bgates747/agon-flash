@@ -33,6 +33,7 @@
 #include <string.h>
 #include <stdbool.h>
 #include "filesize.h"
+#include "verified_ota.h"
 
 #define UNLOCKMATCHLENGTH 9
 #define EXIT_FILENOTFOUND	4
@@ -486,6 +487,10 @@ void calculateCRC32(void) {
 }
 
 int main(int argc, char * argv[]) {	
+    if (argc > 1 && (!strcmp(argv[1], "vdp-stage") ||
+            !strcmp(argv[1], "vdp-status") || !strcmp(argv[1], "vdp-activate")))
+        return verified_ota(argc, argv);
+
     SYSVAR *sysvars = (SYSVAR *)mos_sysvars();
 	uint16_t tmp;
 

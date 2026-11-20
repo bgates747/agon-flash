@@ -26,6 +26,29 @@ Usage: FLASH [all | [mos <filename>] [vdp <filename>] | batch] <-f>
 |     vdp    | flash vdp firmware, with optional filename                                                                                                                                                                                                                                       |
 |    batch   | used to batch-flash an Agon system using the command in autoexec.txt. In order to facilitate headless flashing, the utility beeps during the flashing sequence (1 for startup, 2 for completing VDP firmware, 3 for completing the MOS firmware) and waits at completion forever |
 |     -f     | skips asking the user to verify firmware CRC codes and is set by default using the batch command                                                                                                                                                                                 |
+
+## Verified VDP update for the Olimex bench
+
+The BENCH-024 development commands require production R06 EMOS with the
+onboard VDU route and the matching VDPlet receiver. The phase runner starts
+each command at the Legacy CLI with printer mirroring disabled. These commands
+return to MOS and leave reboot to the operator.
+
+```text
+flash vdp-status STATUS.DAT
+flash vdp-stage IMAGE.BIN WRITE.DAT TRANSACTION SLOT BYTE_COUNT SHA256
+flash vdp-activate WRITE.DAT SELECT.DAT
+```
+
+Use a fresh output filename for each command. The transaction is a nonzero
+value written as eight hexadecimal digits. Byte count is decimal and SHA-256 is
+64 hexadecimal digits. Stage writes the inactive slot and returns the VDP's
+before and verified-after snapshots in `WRITE.DAT`. Activation accepts that
+same receipt only while the verified transaction is live on the same VDP
+boot. It changes the configured boot slot and saves the before and after
+snapshots in `SELECT.DAT`. Each command writes a companion `.DAT.log` file.
+The ordinary `flash vdp` command retains the stock update behavior.
+
 ## Upgrade process workflow
 This workflow outlines the update process, depending on your specific current MOS/VDP version:
 ![process](assets/update_process.png)

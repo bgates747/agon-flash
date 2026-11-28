@@ -34,6 +34,7 @@
 #include <stdbool.h>
 #include "filesize.h"
 #include "verified_ota.h"
+#include "flashproof.h"
 
 #define UNLOCKMATCHLENGTH 9
 #define EXIT_FILENOTFOUND	4
@@ -61,6 +62,7 @@ uint32_t	vdpcrc;
 bool		optbatch = false;
 bool		optforce = false;		// No y/n user input required
 
+static bool structured;
 char        message[256];
 
 // separate putch function that doesn't rely on a running MOS firmware
@@ -181,6 +183,7 @@ bool update_vdp(void) {
 	// Do actual work here
 	outstring("Updating VDP firmware\r\n");
 	filesize = getFileSize(vdpfilehandle->fhandle);	
+	if (structured && !flashproof_arm_vdp(filesize)) return false;
 	startVDPupdate(vdpfilehandle->fhandle, filesize);
     return true;
 }
@@ -213,6 +216,7 @@ bool update_mos(char *filename) {
 	// Final memory check to given crc32
 	if(crcresult != moscrc) {
 		outstring("Error reading file to memory\r\n");
+        if (structured) flashproof_finish_mos(filesize, crcresult, 1);
 		return false;
 	}
 	outstring("\r\n");	
@@ -283,6 +287,7 @@ bool update_mos(char *filename) {
 		attempt++;
 	}
 	outstring("\r\n");
+    if (structured) flashproof_finish_mos(filesize, crcresult, success ? 0 : 2);
 	return success;
 }
 
@@ -491,6 +496,23 @@ int main(int argc, char * argv[]) {
             !strcmp(argv[1], "vdp-status") || !strcmp(argv[1], "vdp-activate")))
         return verified_ota(argc, argv);
 
+    if (argc == 4 && !strcmp(argv[1], "proof")) {
+        if (!flashproof_begin(argv[2], true)) return EXIT_INVALIDPARAMETER;
+        bool result = flashproof_snapshot(argv[3]);
+        flashproof_end();
+        return result ? 0 : EXIT_INVALIDPARAMETER;
+    }
+    if (argc > 1 && !strcmp(argv[1], "record")) {
+        if (argc != 5 || (strcmp(argv[3], "vdp") && strcmp(argv[3], "mos")) ||
+            getCommand(argv[4]) != CMDUNKNOWN || strlen(argv[4]) >= sizeof vdpfilename)
+            return EXIT_INVALIDPARAMETER;
+        if (!flashproof_begin(argv[2], !strcmp(argv[3], "vdp")))
+            return EXIT_INVALIDPARAMETER;
+        structured = true;
+        argc -= 2;
+        argv += 2;
+    }
+
     SYSVAR *sysvars = (SYSVAR *)mos_sysvars();
 	uint16_t tmp;
 
@@ -510,20 +532,35 @@ int main(int argc, char * argv[]) {
 		return EXIT_INVALIDPARAMETER;
 	}
 
-	if(!openFiles()) return EXIT_FILENOTFOUND;
+	if(!openFiles()) {
+        flashproof_end();
+        return EXIT_FILENOTFOUND;
+    }
 	if(!validFirmwareFiles()) {
+        flashproof_end();
 		return EXIT_INVALIDPARAMETER;
 	}
 
 	putch(12);
 	print_version();
 	calculateCRC32();
+    if (structured) {
+        uint24_t size = getFileSize((flashvdp ? vdpfilehandle : mosfilehandle)->fhandle);
+        if ((!flashvdp && (size != FLASHSIZE || !flashproof_prepare_mos())) ||
+            !flashproof_ready(flashvdp, size, flashvdp ? vdpcrc : moscrc)) {
+            flashproof_end();
+            return EXIT_INVALIDPARAMETER;
+        }
+    }
 	// Skip showing CRC32 and user input when 'silent' is requested
 	if(!optforce) {
 		putch(12);
 		print_version();
 		showCRC32();
-		if(!getResponse()) return 0;
+		if(!getResponse()) {
+            flashproof_end();
+            return 0;
+        }
 	}
 	if(optbatch) beep(1);
 
@@ -536,7 +573,14 @@ int main(int argc, char * argv[]) {
             IO(PC_DR) = 1;
         #endif
 
-		if(update_vdp()) {
+		bool sent = update_vdp();
+        if (structured) {
+            bool completed = sent ? flashproof_finish_vdp() : flashproof_vdp_error(0xfffe);
+            flashproof_end();
+            fclose(vdpfilehandle);
+            return completed ? 0 : EXIT_INVALIDPARAMETER;
+        }
+		if(sent) {
 			while(sysvars->scrHeight == 0) {
                 echoVDP(1);
             };
@@ -556,7 +600,12 @@ int main(int argc, char * argv[]) {
 	}
 
 	if(flashmos) {
-		if(update_mos(mosfilename)) {
+		bool written = update_mos(mosfilename);
+        if (structured) {
+            // The Pi collects the RAM sender's result before requesting reset.
+            while (1) {}
+        }
+		if(written) {
 			outstring("\r\nDone\r\n\r\n");
 			if(optbatch) {
 				outstring("Press reset button");

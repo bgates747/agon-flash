@@ -499,7 +499,7 @@ int main(int argc, char * argv[]) {
     if (argc == 4 && !strcmp(argv[1], "proof")) {
         if (!flashproof_begin(argv[2], true)) return EXIT_INVALIDPARAMETER;
         bool result = flashproof_snapshot(argv[3]);
-        flashproof_end();
+        result = flashproof_end() && result;
         return result ? 0 : EXIT_INVALIDPARAMETER;
     }
     if (argc > 1 && !strcmp(argv[1], "record")) {
@@ -529,6 +529,7 @@ int main(int argc, char * argv[]) {
 	}
 	if(!parseCommands(argc, argv)) {
 		usage();
+        flashproof_end();
 		return EXIT_INVALIDPARAMETER;
 	}
 
@@ -546,7 +547,7 @@ int main(int argc, char * argv[]) {
 	calculateCRC32();
     if (structured) {
         uint24_t size = getFileSize((flashvdp ? vdpfilehandle : mosfilehandle)->fhandle);
-        if ((!flashvdp && (size != FLASHSIZE || !flashproof_prepare_mos())) ||
+        if ((!flashvdp && size != FLASHSIZE) ||
             !flashproof_ready(flashvdp, size, flashvdp ? vdpcrc : moscrc)) {
             flashproof_end();
             return EXIT_INVALIDPARAMETER;
@@ -576,7 +577,7 @@ int main(int argc, char * argv[]) {
 		bool sent = update_vdp();
         if (structured) {
             bool completed = sent ? flashproof_finish_vdp() : flashproof_vdp_error(0xfffe);
-            flashproof_end();
+            completed = flashproof_end() && completed;
             fclose(vdpfilehandle);
             return completed ? 0 : EXIT_INVALIDPARAMETER;
         }
@@ -600,9 +601,15 @@ int main(int argc, char * argv[]) {
 	}
 
 	if(flashmos) {
+        // Release the foreground lease while the production ROM can still
+        // service it. The writer and its UART0 receipt then run from RAM.
+        if (structured && !flashproof_end()) {
+            fclose(mosfilehandle);
+            return EXIT_INVALIDPARAMETER;
+        }
 		bool written = update_mos(mosfilename);
         if (structured) {
-            // The Pi collects the RAM sender's result before requesting reset.
+            // The Pi captures the passive USB receipt before requesting reset.
             while (1) {}
         }
 		if(written) {

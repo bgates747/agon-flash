@@ -8,11 +8,18 @@
 static uint8_t saved[96], snapshot[84];
 static unsigned saved_size, words;
 static uint16_t arm_tag;
-static bool installed, advertise = true;
+static bool installed, leased, compatible = true, advertise = true, refuse_release;
+static char console[100];
 static const char challenge[] = "0123456789abcdef";
 static const uint8_t challenge_wire[] = {0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01};
 
 void ota_packet_callback(void) {}
+bool ota_emos_compatible(void) { return compatible; }
+void outstring(const char *line)
+{
+    assert(!leased && !installed && strlen(line) < sizeof console);
+    strcpy(console, line);
+}
 void delayms(int ms) { assert(ms == 1); }
 void mos_setkbvector(void (*cb)(void), uint8_t size) { assert(!size); installed = cb != NULL; }
 
@@ -27,23 +34,27 @@ unsigned flashproof_gateway(const void *data)
 {
     const uint8_t *req = data;
     assert(word(req) == 66 && req[2] == 1 && word(req + 6) == 2);
-    assert(!memcmp(req + 25, "ext", 3) && !memcmp(req + 41, "flashproof", 10));
+    assert(req[5] == 6 && !memcmp(req + 25, "ext", 3) && !memcmp(req + 41, "sdlink", 6));
     const uint8_t *frame = address(req + 10);
     const unsigned count = word(req + 13);
-    if (!frame[0]) { assert(count == 1 && !installed); return 0; }
-    assert(frame[0] == 1 && !memcmp(frame + 1, "\x17\x00\xf3", 3));
-    assert(count == (unsigned)frame[4] + 5 && frame[4] <= sizeof saved);
-    memcpy(saved, frame + 5, saved_size = frame[4]);
+    if (frame[0] == 4) {
+        assert(count == 1 && word(req + 19) == 4 && !installed && !leased);
+        uint8_t *token = (uint8_t *)address(req + 16);
+        memcpy(token, "\x01\x00\x00\x00", 4);
+        leased = true;
+        return 0;
+    }
+    assert(leased && !address(req + 16) && !word(req + 19));
+    if (frame[0] == 3) {
+        assert(count == 1 && !installed);
+        if (refuse_release) return 1;
+        leased = false;
+        return 0;
+    }
+    assert(frame[0] == 2 && !memcmp(frame + 1, "OF\x01", 3));
+    assert(count >= 21 && count <= 97);
+    memcpy(saved, frame + 1, saved_size = count - 1);
     return 0;
-}
-
-unsigned flashproof_call_ram(const void *code, const void *message)
-{
-    (void)code;
-    const uint8_t *frame = message;
-    assert(!memcmp(frame, "\x17\x00\xf3\x15", 4));
-    memcpy(saved, frame + 4, saved_size = 21);
-    return 1;
 }
 
 static void reply(unsigned kind, uint16_t tag, unsigned value)
@@ -83,15 +94,23 @@ int main(void)
     assert(flashproof_arm_vdp(0x123));
     reply(0xc4, arm_tag + 1, 5);
     reply(0xb4, arm_tag, 1);
-    assert(flashproof_finish_vdp() && saved_size == 16 && saved[14] == 1 && saved[15] == 1);
+    assert(flashproof_finish_vdp() && saved_size == 20 && saved[14] == 1 && saved[15] == 1);
+    assert(!memcmp(saved + 16, "\x00\x00\x00\x00", 4));
     assert(flashproof_arm_vdp(0x123));
     reply(0xc4, arm_tag, 7);
     assert(!flashproof_finish_vdp() && saved[12] == 7 && saved[14] == 255);
-    flashproof_end();
-    assert(!installed);
+    assert(flashproof_end() && !installed && !leased);
     advertise = false;
-    assert(!flashproof_begin(challenge, true) && !installed);
+    assert(!flashproof_begin(challenge, true) && !installed && !leased);
+    compatible = false;
+    assert(!flashproof_begin(challenge, false) && !leased);
+    compatible = true;
     assert(flashproof_begin(challenge, false));
+    assert(flashproof_ready(false, 0x20000, 0x89abcdef) && saved_size == 20 && saved[3] == 3);
+    refuse_release = true;
+    assert(!flashproof_end() && leased);
+    refuse_release = false;
+    assert(flashproof_end() && !leased && !installed);
     flashproof_finish_mos(0x20000, 0x89abcdef, 2);
-    assert(saved_size == 21 && saved[3] == 4 && saved[14] == 2 && saved[16] == 0xef && saved[20] == 2);
+    assert(!strcmp(console, "\r\nFLASHMOS1 0123456789abcdef 00020000 89abcdef 02\r\n"));
 }

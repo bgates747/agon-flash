@@ -4,17 +4,23 @@
 #include "agontimer.h"
 #include "flashproof.h"
 
-enum { PROBE = 0x20, CAPTURE, READ_WORD, ARM, SNAPSHOT_BYTES = 84, RAM_BYTES = 128 };
+enum {
+    PROBE = 0x20, CAPTURE, READ_WORD, ARM, SNAPSHOT_BYTES = 84,
+    LINK_SEND = 2, LINK_RELEASE, LINK_ACQUIRE, LINK_MIN_RECORD = 20,
+    RECORD_HEADER = 12,
+};
 
-static uint8_t operation_id[8], frame[101], command[22], ram_sender[RAM_BYTES];
+static uint8_t operation_id[8], frame[1 + RECORD_HEADER + SNAPSHOT_BYTES], command[22];
+static uint8_t lease_token[4];
 static uint16_t next_tag;
 static volatile uint16_t pending_tag, reply_value, terminal_tag, terminal_value;
 static volatile uint8_t pending_kind, reply_kind, terminal_kind;
-static bool callbacks;
+static bool callbacks, lease;
 
 extern void ota_packet_callback(void);
 extern unsigned flashproof_gateway(const void *request);
-extern unsigned flashproof_call_ram(const void *code, const void *message);
+extern bool ota_emos_compatible(void);
+extern void outstring(const char *message);
 
 static uint16_t get16(const uint8_t *bytes)
 {
@@ -53,35 +59,41 @@ static bool parse_hex(const char *text, uint8_t *bytes, size_t count)
     return true;
 }
 
-/* EMOS's existing version-1 gateway, namespace ext, provider flashproof. */
+/* Production EMOS's foreground ext.sdlink gateway. EMOS keeps UART ownership. */
 static bool call_gateway(size_t length, uint8_t *output, size_t capacity)
 {
     static uint8_t request[66] = {
-        [0] = 66, [2] = 1, [4] = 3, [5] = 10, [6] = 2,
+        [0] = 66, [2] = 1, [4] = 3, [5] = 6, [6] = 2,
         [25] = 'e', 'x', 't',
-        [41] = 'f', 'l', 'a', 's', 'h', 'p', 'r', 'o', 'o', 'f',
+        [41] = 's', 'd', 'l', 'i', 'n', 'k',
     };
     put24(request + 10, (uint24_t)frame);
     put24(request + 13, length);
     put24(request + 16, (uint24_t)output);
     put24(request + 19, capacity);
     if (flashproof_gateway(request)) return false;
-    return !capacity || get16(request + 22) != 0;
+    return true;
 }
 
-static uint8_t *message(uint8_t kind, unsigned body)
+static uint8_t *message(uint8_t kind)
 {
-    frame[0] = 1;
-    frame[1] = 23;
-    frame[2] = 0;
-    frame[3] = 0xf3;
-    frame[4] = 12 + body;
-    frame[5] = 'O';
-    frame[6] = 'F';
-    frame[7] = 1;
-    frame[8] = kind;
-    for (unsigned index = 0; index < 8; ++index) frame[9 + index] = operation_id[index];
-    return frame + 17;
+    frame[0] = LINK_SEND;
+    frame[1] = 'O';
+    frame[2] = 'F';
+    frame[3] = 1;
+    frame[4] = kind;
+    memcpy(frame + 5, operation_id, sizeof operation_id);
+    return frame + 1 + RECORD_HEADER;
+}
+
+static bool publish(unsigned body)
+{
+    unsigned size = RECORD_HEADER + body;
+    if (size < LINK_MIN_RECORD) {
+        memset(frame + 1 + size, 0, LINK_MIN_RECORD - size);
+        size = LINK_MIN_RECORD;
+    }
+    return call_gateway(1 + size, NULL, 0);
 }
 
 void flashproof_receive(const uint8_t *reply)
@@ -126,11 +138,17 @@ static bool request(uint8_t op, uint16_t tag, unsigned length, unsigned timeout,
 
 bool flashproof_begin(const char *operation, bool needs_vdp)
 {
-    if (!parse_hex(operation, operation_id, sizeof operation_id) ||
+    if (!ota_emos_compatible() || !parse_hex(operation, operation_id, sizeof operation_id) ||
         !memcmp(operation_id, (uint8_t[8]){0}, sizeof operation_id))
         return false;
-    frame[0] = 0;
-    if (!call_gateway(1, NULL, 0)) return false;
+    memset(lease_token, 0, sizeof lease_token);
+    frame[0] = LINK_ACQUIRE;
+    if (!call_gateway(1, lease_token, sizeof lease_token)) return false;
+    lease = true;
+    if (!memcmp(lease_token, (uint8_t[4]){0}, sizeof lease_token)) {
+        flashproof_end();
+        return false;
+    }
     if (!needs_vdp) return true;
     next_tag = get16(operation_id);
     callbacks = true;
@@ -141,12 +159,17 @@ bool flashproof_begin(const char *operation, bool needs_vdp)
     return false;
 }
 
-void flashproof_end(void)
+bool flashproof_end(void)
 {
     if (callbacks) mos_setkbvector(NULL, 0);
     callbacks = false;
     pending_kind = 0;
     terminal_tag = 0;
+    if (!lease) return true;
+    frame[0] = LINK_RELEASE;
+    if (!call_gateway(1, NULL, 0)) return false;
+    lease = false;
+    return true;
 }
 
 bool flashproof_snapshot(const char *length)
@@ -157,22 +180,22 @@ bool flashproof_snapshot(const char *length)
     if (!parse_hex(length, command + 18, 4) ||
         !request(CAPTURE, new_tag(), 16, 8000, &word) || word != 42)
         return false;
-    uint8_t *snapshot = message(5, SNAPSHOT_BYTES);
+    uint8_t *snapshot = message(5);
     for (unsigned index = 0; index < SNAPSHOT_BYTES / 2; ++index) {
         command[14] = (uint8_t)index;
         if (!request(READ_WORD, new_tag(), 9, 250, &word)) return false;
         snapshot[index * 2] = (uint8_t)word;
         snapshot[index * 2 + 1] = (uint8_t)(word >> 8);
     }
-    return !memcmp(snapshot + 4, operation_id, 8) && call_gateway(sizeof frame, NULL, 0);
+    return !memcmp(snapshot + 4, operation_id, 8) && publish(SNAPSHOT_BYTES);
 }
 
 bool flashproof_ready(bool vdp, uint32_t bytes, uint32_t crc)
 {
-    uint8_t *body = message(vdp ? 1 : 3, 8);
+    uint8_t *body = message(vdp ? 1 : 3);
     put32(body, bytes);
     put32(body + 4, crc);
-    return call_gateway(25, NULL, 0);
+    return publish(8);
 }
 
 bool flashproof_arm_vdp(uint32_t bytes)
@@ -191,35 +214,41 @@ bool flashproof_finish_vdp(void)
     if (!terminal_kind) return flashproof_vdp_error(0xffff);
     if (terminal_kind != 0xb4 || terminal_value > 1)
         return flashproof_vdp_error(terminal_value ? terminal_value : 0xffff);
-    uint8_t *body = message(2, 4);
+    uint8_t *body = message(2);
     body[0] = body[1] = 0;
     body[2] = (uint8_t)terminal_value;
     body[3] = 1;
-    return call_gateway(21, NULL, 0);
+    return publish(4);
 }
 
 bool flashproof_vdp_error(uint16_t error)
 {
-    uint8_t *body = message(2, 4);
+    uint8_t *body = message(2);
     body[0] = (uint8_t)error;
     body[1] = (uint8_t)(error >> 8);
     body[2] = 255;
     body[3] = 0;
-    call_gateway(21, NULL, 0);
+    publish(4);
     return false;
 }
 
-bool flashproof_prepare_mos(void)
+static void put_hex(char *text, uint32_t value, unsigned digits)
 {
-    frame[0] = 2;
-    return call_gateway(1, ram_sender, sizeof ram_sender);
+    while (digits) {
+        text[--digits] = "0123456789abcdef"[value & 15];
+        value >>= 4;
+    }
 }
 
 void flashproof_finish_mos(uint32_t bytes, uint32_t actual_crc, uint8_t status)
 {
-    uint8_t *body = message(4, 9);
-    put32(body, bytes);
-    put32(body + 4, actual_crc);
-    body[8] = status;
-    flashproof_call_ram(ram_sender, frame + 1);
+    // ROM may have been replaced and interrupts disabled. Use the existing
+    // RAM-linked FLASH console writer, without calling the MOS or P4 gateway.
+    static char line[] = "\r\nFLASHMOS1 0000000000000000 00000000 00000000 00\r\n";
+    for (unsigned index = 0; index < sizeof operation_id; ++index)
+        put_hex(line + 12 + 2 * index, operation_id[7 - index], 2);
+    put_hex(line + 29, bytes, 8);
+    put_hex(line + 38, actual_crc, 8);
+    put_hex(line + 47, status, 2);
+    outstring(line);
 }

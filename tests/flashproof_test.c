@@ -6,7 +6,7 @@
 #include "flashproof.h"
 
 static uint8_t saved[96], snapshot[84];
-static unsigned saved_size, words;
+static unsigned saved_size, words, elapsed_ms;
 static uint16_t arm_tag;
 static bool installed, leased, compatible = true, advertise = true, refuse_release;
 static char console[100];
@@ -20,7 +20,7 @@ void outstring(const char *line)
     assert(!leased && !installed && strlen(line) < sizeof console);
     strcpy(console, line);
 }
-void delayms(int ms) { assert(ms == 1); }
+void delayms(int ms) { assert(ms == 1); ++elapsed_ms; }
 void mos_setkbvector(void (*cb)(void), uint8_t size) { assert(!size); installed = cb != NULL; }
 
 static unsigned word(const uint8_t *p) { return p[0] | (unsigned)p[1] << 8; }
@@ -99,6 +99,10 @@ int main(void)
     assert(flashproof_arm_vdp(0x123));
     reply(0xc4, arm_tag, 7);
     assert(!flashproof_finish_vdp() && saved[12] == 7 && saved[14] == 255);
+    assert(flashproof_arm_vdp(0x123));
+    elapsed_ms = 0;
+    assert(!flashproof_finish_vdp() && elapsed_ms == 110000);
+    assert(saved[3] == 2 && saved[12] == 255 && saved[13] == 255);
     assert(flashproof_end() && !installed && !leased);
     advertise = false;
     assert(!flashproof_begin(challenge, true) && !installed && !leased);

@@ -10,6 +10,9 @@ enum {
     RECORD_HEADER = 12,
 };
 
+/* The Pi's post-confirmation deadline also budgets time to send the image. */
+#define VDP_TERMINAL_WAIT_MS 110000UL
+
 static uint8_t operation_id[8], frame[1 + RECORD_HEADER + SNAPSHOT_BYTES], command[22];
 static uint8_t lease_token[4];
 static uint16_t next_tag;
@@ -209,7 +212,7 @@ bool flashproof_arm_vdp(uint32_t bytes)
 
 bool flashproof_finish_vdp(void)
 {
-    unsigned remaining = 110000;
+    uint32_t remaining = VDP_TERMINAL_WAIT_MS;
     while (!terminal_kind && remaining--) delayms(1);
     if (!terminal_kind) return flashproof_vdp_error(0xffff);
     if (terminal_kind != 0xb4 || terminal_value > 1)

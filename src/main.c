@@ -101,17 +101,20 @@ uint8_t getCharAt(uint16_t x, uint16_t y) {
     return getsysvar_scrchar();
 }
 
-bool vdp_ota_present(void) {
-	char test[UNLOCKMATCHLENGTH];
-	uint16_t n;
-
+static void vdp_ota_unlock(void) {
 	putch(23);
 	putch(0);
 	putch(0xA1);
 	putch(0);
 	outstring("unlock");
+}
 
-	for(n = 0; n < UNLOCKMATCHLENGTH+1; n++) test[n] = getCharAt(n+8, 3);
+bool vdp_ota_present(void) {
+	char test[UNLOCKMATCHLENGTH];
+	uint16_t n;
+
+	vdp_ota_unlock();
+	for(n = 0; n < sizeof test; n++) test[n] = getCharAt(n+8, 3);
 	// 3 - line on-screen
 	if(memcmp(test, "unlocked!",UNLOCKMATCHLENGTH) == 0) return true;
 	else return false;
@@ -175,15 +178,23 @@ bool update_vdp(void) {
 	print_version();	
 	outstring("Unlocking VDP updater...\r\n");
 
-	if(!vdp_ota_present()) {
+	filesize = getFileSize(vdpfilehandle->fhandle);
+	if(structured) {
+		// The tagged arm acknowledgement confirms unlock and the exact
+		// incoming size. The legacy screen read is unnecessary here.
+		vdp_ota_unlock();
+		if(!flashproof_arm_vdp(filesize)) {
+			outstring("VDP updater arm refused or timed out\r\n");
+			return false;
+		}
+		outstring("VDP updater armed\r\n");
+	} else if(!vdp_ota_present()) {
 		outstring(" failed - OTA not present in current VDP\r\n\r\n");
 		outstring("Program the VDP using Arduino / PlatformIO / esptool\r\n\r\n");
 		return false;
 	}
 	// Do actual work here
 	outstring("Updating VDP firmware\r\n");
-	filesize = getFileSize(vdpfilehandle->fhandle);	
-	if (structured && !flashproof_arm_vdp(filesize)) return false;
 	startVDPupdate(vdpfilehandle->fhandle, filesize);
     return true;
 }
@@ -514,7 +525,7 @@ int main(int argc, char * argv[]) {
     }
 
     SYSVAR *sysvars = (SYSVAR *)mos_sysvars();
-	uint16_t tmp;
+	uint16_t tmp = 0;
 
     // DEBUG PortC pin option
     #if defined(DEBUG) && (DEBUG == 1) // Set all PortC pins to output && to 0
@@ -566,9 +577,11 @@ int main(int argc, char * argv[]) {
 	if(optbatch) beep(1);
 
 	if(flashvdp) {
-		while(sysvars->scrHeight == 0); // wait for 1st feedback from VDP
-		tmp = sysvars->scrHeight;
-		sysvars->scrHeight = 0;
+		if(!structured) {
+			while(sysvars->scrHeight == 0); // wait for 1st feedback from VDP
+			tmp = sysvars->scrHeight;
+			sysvars->scrHeight = 0;
+		}
         
         #if defined(DEBUG) && (DEBUG == 1) // Start update indicator, set PortC bit 0 to 1
             IO(PC_DR) = 1;

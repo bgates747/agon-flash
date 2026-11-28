@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <stdio.h>
 
+typedef uintptr_t uint24_t;
+
 typedef struct { FILE *stream; } FIL;
 enum { FR_OK, FA_READ, FA_WRITE = 2, FA_CREATE_NEW = 4, FA_OPEN_EXISTING = 0 };
 int ffs_fopen(FIL *, const char *, uint8_t);

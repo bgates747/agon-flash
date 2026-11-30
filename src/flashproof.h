@@ -13,6 +13,7 @@ bool flashproof_arm_vdp(uint32_t bytes);
 bool flashproof_finish_vdp(void);
 bool flashproof_vdp_error(uint16_t error);
 bool flashproof_host_capability(void);
+void flashproof_paint_stack(void);
 bool flashproof_host_arm(uint8_t slot, uint32_t bytes);
 bool flashproof_host_finish(uint8_t slot);
 bool flashproof_host_select(uint8_t slot, uint32_t bytes, const char *digest);

@@ -621,6 +621,8 @@ static int scripted_select(int argc, char **argv)
 }
 
 int main(int argc, char * argv[]) {
+    if (argc > 1 && (!strcmp(argv[1], "script-write") || !strcmp(argv[1], "script-select")))
+        flashproof_paint_stack();
     if (argc > 1 && !strcmp(argv[1], "script-write")) return scripted_write(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "script-select")) return scripted_select(argc, argv);
     if (argc > 1 && (!strcmp(argv[1], "vdp-stage") ||

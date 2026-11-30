@@ -254,11 +254,31 @@ bool flashproof_host_arm(uint8_t slot, uint32_t bytes)
 
 static bool host_selected(uint8_t slot)
 {
+#ifdef AGONDEV
+    extern volatile uint8_t stack_floor[] asm("bss_end");
+    extern uint8_t stack_top[] asm("__stack");
+    uintptr_t current = (uintptr_t)stack_floor;
+    while (current < (uintptr_t)stack_top && *(volatile uint8_t *)current == 0xa5)
+        ++current;
+    uint16_t intact = current - (uintptr_t)stack_floor;
+    uint16_t used = (uintptr_t)stack_top - current;
+
+    uint8_t *body = message(6);
+    body[0] = body[1] = 0;
+    body[2] = slot;
+    body[3] = 0;
+    body[4] = (uint8_t)used;
+    body[5] = (uint8_t)(used >> 8);
+    body[6] = (uint8_t)intact;
+    body[7] = (uint8_t)(intact >> 8);
+    return publish(8);
+#else
     uint8_t *body = message(2);
     body[0] = body[1] = 0;
     body[2] = slot;
     body[3] = 0;
     return publish(4);
+#endif
 }
 
 bool flashproof_host_finish(uint8_t slot)

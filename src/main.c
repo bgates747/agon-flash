@@ -620,11 +620,24 @@ static int scripted_select(int argc, char **argv)
     return flashproof_end() && success ? 0 : EXIT_INVALIDPARAMETER;
 }
 
+static int scripted_stock_switch(int argc)
+{
+    if (argc != 2) return EXIT_INVALIDPARAMETER;
+    static const char unlock[] = "\x17\0\xa1\0unlock";
+    static const char select_other[] = "\x17\0\xa1\x02";
+    flashproof_paint_stack();
+    mos_puts(unlock, sizeof unlock - 1, 0);
+    flashproof_switch_stack();
+    mos_puts(select_other, sizeof select_other - 1, 0);
+    return 0;
+}
+
 int main(int argc, char * argv[]) {
     if (argc > 1 && (!strcmp(argv[1], "script-write") || !strcmp(argv[1], "script-select")))
         flashproof_paint_stack();
     if (argc > 1 && !strcmp(argv[1], "script-write")) return scripted_write(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "script-select")) return scripted_select(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "script-switch")) return scripted_stock_switch(argc);
     if (argc > 1 && (!strcmp(argv[1], "vdp-stage") ||
             !strcmp(argv[1], "vdp-status") || !strcmp(argv[1], "vdp-activate")))
         return verified_ota(argc, argv);

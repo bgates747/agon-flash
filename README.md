@@ -73,6 +73,17 @@ and waits in RAM. After recording success, the Pi pulses RTS and verifies
 the new boot. These development commands require a separately qualified
 bench packet and receiver. The interactive FLASH commands remain available.
 
+## Scripted return to the other slot with the stock VDP updater
+
+`RUN &0B0000 script-switch` sends the ordinary unlock and alternate-slot
+commands through MOS. The VDP selects the slot opposite its running app
+and restarts the ESP32. The runner checks that app1 is active before
+dispatch and independently verifies app0 and its installed image after
+the switch. The command sends no firmware image.
+
+`FLASHSW1` reports used and intact stack bytes in hexadecimal. The
+sample covers command preparation through unlock, before switch dispatch.
+
 ## Upgrade process workflow
 This workflow outlines the update process, depending on your specific current MOS/VDP version:
 ![process](assets/update_process.png)

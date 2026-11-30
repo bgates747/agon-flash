@@ -252,17 +252,24 @@ bool flashproof_host_arm(uint8_t slot, uint32_t bytes)
     return flashproof_vdp_error(word ? word : 0xfffd);
 }
 
-static bool host_selected(uint8_t slot)
-{
 #ifdef AGONDEV
+static uint16_t stack_watermark(uint16_t *intact)
+{
     extern volatile uint8_t stack_floor[] asm("bss_end");
     extern uint8_t stack_top[] asm("__stack");
     uintptr_t current = (uintptr_t)stack_floor;
     while (current < (uintptr_t)stack_top && *(volatile uint8_t *)current == 0xa5)
         ++current;
-    uint16_t intact = current - (uintptr_t)stack_floor;
-    uint16_t used = (uintptr_t)stack_top - current;
+    *intact = current - (uintptr_t)stack_floor;
+    return (uintptr_t)stack_top - current;
+}
+#endif
 
+static bool host_selected(uint8_t slot)
+{
+#ifdef AGONDEV
+    uint16_t intact;
+    uint16_t used = stack_watermark(&intact);
     uint8_t *body = message(6);
     body[0] = body[1] = 0;
     body[2] = slot;
@@ -321,6 +328,18 @@ static void put_hex(char *text, uint32_t value, unsigned digits)
         text[--digits] = "0123456789abcdef"[value & 15];
         value >>= 4;
     }
+}
+
+void flashproof_switch_stack(void)
+{
+#ifdef AGONDEV
+    static char line[] = "\r\nFLASHSW1 0000 0000\r\n";
+    uint16_t intact;
+    uint16_t used = stack_watermark(&intact);
+    put_hex(line + 11, used, 4);
+    put_hex(line + 16, intact, 4);
+    mos_puts(line, sizeof line - 1, 0);
+#endif
 }
 
 void flashproof_finish_mos(uint32_t bytes, uint32_t actual_crc, uint8_t status)

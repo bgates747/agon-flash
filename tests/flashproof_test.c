@@ -9,6 +9,7 @@ static uint8_t saved[96], snapshot[84];
 static unsigned saved_size, words, elapsed_ms;
 static uint16_t arm_tag;
 static bool installed, leased, compatible = true, advertise = true, refuse_release;
+static bool host_capability = true, refuse_selection;
 static char console[100];
 static const char challenge[] = "0123456789abcdef";
 static const uint8_t challenge_wire[] = {0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01};
@@ -77,10 +78,21 @@ void mos_puts(const char *data, unsigned count, char delimiter)
     } else if (p[3] == 0x22) {
         assert(count == 15 && p[14] == words++ && !memcmp(p + 6, challenge_wire, 8));
         reply(0xb2, word(p + 4), word(snapshot + p[14] * 2));
-    } else {
+    } else if (p[3] == 0x23) {
         assert(p[3] == 0x23 && count == 10 && word(p + 6) == 0x123);
         arm_tag = word(p + 4);
         reply(0xb3, arm_tag, 0);
+    } else if (p[3] == 0x24) {
+        assert(count == 4);
+        if (host_capability) reply(0xb5, 0, 0x0101);
+    } else if (p[3] == 0x25) {
+        assert(count == 11 && !memcmp(p + 6, "\x01\x23\x01\x00\x00", 5));
+        arm_tag = word(p + 4);
+        reply(0xb6, arm_tag, 0);
+    } else {
+        assert(p[3] == 0x26 && count == 43 && !memcmp(p + 6, "\x00\x23\x01\x00\x00", 5));
+        for (unsigned i = 0; i < 32; ++i) assert(p[11 + i] == i);
+        reply(refuse_selection ? 0xc7 : 0xb7, word(p + 4), refuse_selection ? 9 : 0);
     }
 }
 
@@ -114,6 +126,22 @@ int main(void)
     refuse_release = true;
     assert(!flashproof_end() && leased);
     refuse_release = false;
+    assert(flashproof_end() && !leased && !installed);
+    assert(flashproof_begin(challenge, false));
+    assert(flashproof_host_capability() && flashproof_host_arm(1, 0x123));
+    reply(0xb4, arm_tag + 1, 1);
+    reply(0xb4, arm_tag, 1);
+    assert(flashproof_host_finish(1) && saved[14] == 1 && saved[15] == 0);
+    assert(flashproof_host_arm(1, 0x123));
+    reply(0xb4, arm_tag, 0);
+    assert(!flashproof_host_finish(1) && saved[14] == 255);
+    const char digest[] = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    assert(flashproof_host_select(0, 0x123, digest) && saved[12] == 0 && saved[14] == 0 && saved[15] == 0);
+    refuse_selection = true;
+    assert(!flashproof_host_select(0, 0x123, digest) && saved[12] == 9 && saved[14] == 255);
+    assert(flashproof_end() && !leased && !installed);
+    host_capability = false;
+    assert(flashproof_begin(challenge, false) && !flashproof_host_capability());
     assert(flashproof_end() && !leased && !installed);
     flashproof_finish_mos(0x20000, 0x89abcdef, 2);
     assert(!strcmp(console, "\r\nFLASHMOS1 0123456789abcdef 00020000 89abcdef 02\r\n"));

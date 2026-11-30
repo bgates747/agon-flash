@@ -5,7 +5,8 @@
 #include "flashproof.h"
 
 enum {
-    PROBE = 0x20, CAPTURE, READ_WORD, ARM, SNAPSHOT_BYTES = 84,
+    PROBE = 0x20, CAPTURE, READ_WORD, ARM, HOST_PROBE, HOST_ARM, HOST_SELECT,
+    SNAPSHOT_BYTES = 84,
     LINK_SEND = 2, LINK_RELEASE, LINK_ACQUIRE, LINK_MIN_RECORD = 20,
     RECORD_HEADER = 12,
 };
@@ -13,7 +14,7 @@ enum {
 /* The Pi's post-confirmation deadline also budgets time to send the image. */
 #define VDP_TERMINAL_WAIT_MS 110000UL
 
-static uint8_t operation_id[8], frame[1 + RECORD_HEADER + SNAPSHOT_BYTES], command[22];
+static uint8_t operation_id[8], frame[1 + RECORD_HEADER + SNAPSHOT_BYTES], command[43];
 static uint8_t lease_token[4];
 static uint16_t next_tag;
 static volatile uint16_t pending_tag, reply_value, terminal_tag, terminal_value;
@@ -120,7 +121,8 @@ static uint16_t new_tag(void)
     return next_tag;
 }
 
-static bool request(uint8_t op, uint16_t tag, unsigned length, unsigned timeout, uint16_t *word)
+static bool request_kind(uint8_t op, uint8_t kind, uint16_t tag, unsigned length,
+                         unsigned timeout, uint16_t *word)
 {
     command[0] = 23;
     command[1] = 0;
@@ -130,13 +132,18 @@ static bool request(uint8_t op, uint16_t tag, unsigned length, unsigned timeout,
     command[5] = (uint8_t)(tag >> 8);
     pending_tag = tag;
     reply_kind = 0;
-    pending_kind = 0xb0 + op - PROBE;
-    mos_puts((const char *)command, op == PROBE ? 4 : 6 + length, 0);
+    pending_kind = kind;
+    mos_puts((const char *)command, op == PROBE || op == HOST_PROBE ? 4 : 6 + length, 0);
     while (!reply_kind && timeout--) delayms(1);
     bool valid = reply_kind == pending_kind;
     pending_kind = 0;
-    if (valid) *word = reply_value;
+    *word = reply_kind ? reply_value : 0;
     return valid;
+}
+
+static bool request(uint8_t op, uint16_t tag, unsigned length, unsigned timeout, uint16_t *word)
+{
+    return request_kind(op, 0xb0 + op - PROBE, tag, length, timeout, word);
 }
 
 bool flashproof_begin(const char *operation, bool needs_vdp)
@@ -222,6 +229,59 @@ bool flashproof_finish_vdp(void)
     body[2] = (uint8_t)terminal_value;
     body[3] = 1;
     return publish(4);
+}
+
+bool flashproof_host_capability(void)
+{
+    next_tag = get16(operation_id);
+    callbacks = true;
+    mos_setkbvector(ota_packet_callback, 0);
+    uint16_t word;
+    return request_kind(HOST_PROBE, 0xb5, 0, 0, 2000, &word) && word == 0x0101;
+}
+
+bool flashproof_host_arm(uint8_t slot, uint32_t bytes)
+{
+    uint16_t word;
+    command[6] = slot;
+    put32(command + 7, bytes);
+    terminal_kind = 0;
+    terminal_tag = new_tag();
+    if (request_kind(HOST_ARM, 0xb6, terminal_tag, 5, 2000, &word) && word == 0)
+        return true;
+    return flashproof_vdp_error(word ? word : 0xfffd);
+}
+
+static bool host_selected(uint8_t slot)
+{
+    uint8_t *body = message(2);
+    body[0] = body[1] = 0;
+    body[2] = slot;
+    body[3] = 0;
+    return publish(4);
+}
+
+bool flashproof_host_finish(uint8_t slot)
+{
+    uint32_t remaining = VDP_TERMINAL_WAIT_MS;
+    while (!terminal_kind && remaining--) delayms(1);
+    if (terminal_kind == 0xb4 && terminal_value == slot) return host_selected(slot);
+    return flashproof_vdp_error(terminal_kind == 0xc4 && terminal_value ? terminal_value : 0xffff);
+}
+
+bool flashproof_host_select(uint8_t slot, uint32_t bytes, const char *digest)
+{
+    uint8_t reversed[32];
+    uint16_t word = 0;
+    if (!parse_hex(digest, reversed, sizeof reversed))
+        return flashproof_vdp_error(0xfffc);
+    command[6] = slot;
+    put32(command + 7, bytes);
+    for (unsigned i = 0; i < sizeof reversed; ++i)
+        command[11 + i] = reversed[sizeof reversed - 1 - i];
+    if (request_kind(HOST_SELECT, 0xb7, new_tag(), 37, 10000, &word) && word == slot)
+        return host_selected(slot);
+    return flashproof_vdp_error(word ? word : 0xffff);
 }
 
 bool flashproof_vdp_error(uint16_t error)

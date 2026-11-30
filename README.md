@@ -49,6 +49,30 @@ boot. It changes the configured boot slot and saves the before and after
 snapshots in `SELECT.DAT`. Each command writes a companion `.DAT.log` file.
 The ordinary `flash vdp` command retains the stock update behavior.
 
+## Scripted FLASH with runner-controlled reset
+
+The Olimex runner loads the `flashproof.bin` MOSlet at `&0B0000` and invokes
+one of these commands. The operation ID is 16 lowercase hexadecimal digits.
+Size and CRC are eight lowercase hexadecimal digits. SHA-256 is 64 lowercase
+hexadecimal digits. `SLOT` is `0` or `1`.
+
+```text
+RUN &0B0000 script-write OP vdp IMAGE.BIN SIZE CRC SLOT
+RUN &0B0000 script-write OP mos IMAGE.BIN SIZE CRC
+RUN &0B0000 script-select OP SLOT SIZE SHA256
+```
+
+The write commands compare the SD file's header, length and CRC32 with the
+expected input before starting a write. The VDP commands require a running
+receiver that supports the host-controlled updater. Selection hashes the
+image already present in the requested inactive slot before changing OTA
+selection. A successful VDP command returns to MOS and reports the selected
+slot through the EMOS foreground gateway and P4 status relay. A MOS write
+reports its written-ROM CRC through the existing `FLASHMOS1` console receipt
+and waits in RAM. After recording success, the Pi pulses RTS and verifies
+the new boot. These development commands require a separately qualified
+bench packet and receiver. The interactive FLASH commands remain available.
+
 ## Upgrade process workflow
 This workflow outlines the update process, depending on your specific current MOS/VDP version:
 ![process](assets/update_process.png)

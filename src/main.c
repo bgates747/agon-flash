@@ -63,6 +63,7 @@ bool		optbatch = false;
 bool		optforce = false;		// No y/n user input required
 
 static bool structured;
+static uint24_t prepared_mos_bytes;
 char        message[256];
 
 // separate putch function that doesn't rely on a running MOS firmware
@@ -214,15 +215,19 @@ bool update_mos(char *filename) {
 	
 	outstring("Programming MOS firmware to ez80 flash...\r\n\r\n");
 	outstring("Reading MOS firmware");
-	filesize = getFileSize(mosfilehandle->fhandle);
-	// Read file to memory
-	crc32_initialize();
-	while((bytesread = fread(ptr, 1, BLOCKSIZE, mosfilehandle)) > 0) {
-		crc32(ptr, bytesread);
-		ptr += bytesread;
-		putch('.');
+	if (prepared_mos_bytes) {
+		filesize = prepared_mos_bytes;
+		crcresult = moscrc;
+	} else {
+		filesize = getFileSize(mosfilehandle->fhandle);
+		crc32_initialize();
+		while((bytesread = fread(ptr, 1, BLOCKSIZE, mosfilehandle)) > 0) {
+			crc32(ptr, bytesread);
+			ptr += bytesread;
+			putch('.');
+		}
+		crcresult = crc32_finalize();
 	}
-	crcresult = crc32_finalize();
 	outstring("\r\n");
 	// Final memory check to given crc32
 	if(crcresult != moscrc) {
@@ -232,9 +237,10 @@ bool update_mos(char *filename) {
 	}
 	outstring("\r\n");	
 	// Actual work here	
+	int max_attempts = prepared_mos_bytes ? 1 : 3;
     asm volatile("di"); // prohibit any access to the old MOS firmware
 	attempt = 0;
-	while((!success) && (attempt < 3)) {
+	while((!success) && (attempt < max_attempts)) {
 		// start address in flash
 		addressto = FLASHSTART;
 		addressfrom = BUFFER1;
@@ -502,7 +508,121 @@ void calculateCRC32(void) {
 	outstring("\r\n\r\n");
 }
 
-int main(int argc, char * argv[]) {	
+static bool script_uint32(const char *text, uint32_t *value)
+{
+    if (strlen(text) != 8) return false;
+    *value = 0;
+    for (unsigned i = 0; i < 8; ++i) {
+        unsigned digit = (unsigned char)text[i];
+        if (digit >= '0' && digit <= '9') digit -= '0';
+        else if (digit >= 'a' && digit <= 'f') digit -= 'a' - 10;
+        else return false;
+        *value = (*value << 4) | digit;
+    }
+    return true;
+}
+
+static bool script_slot(const char *text, uint8_t *slot)
+{
+    if (strlen(text) != 1 || (text[0] != '0' && text[0] != '1')) return false;
+    *slot = text[0] - '0';
+    return true;
+}
+
+static bool script_input(FILE *file, bool mos, uint32_t bytes, uint32_t *digest)
+{
+    char *buffer = (char *)BUFFER1;
+    uint24_t header = mos ? MOS_MAGICLENGTH : ESP32_MAGICLENGTH + ESP32_MAGICSTART;
+    if (bytes < header || getFileSize(file->fhandle) != bytes) return false;
+
+    crc32_initialize();
+    for (uint32_t offset = 0; offset < bytes;) {
+        uint24_t count = bytes - offset > BLOCKSIZE ? BLOCKSIZE : bytes - offset;
+        if (fread(buffer, 1, count, file) != count) return false;
+        if (!offset && !(mos ? containsMosHeader((uint8_t *)buffer)
+                             : containsESP32Header((uint8_t *)buffer))) return false;
+        crc32(buffer, count);
+        if (mos) buffer += count;
+        offset += count;
+    }
+    *digest = crc32_finalize();
+    return mos || !fseek(file, 0, SEEK_SET);
+}
+
+static int scripted_write(int argc, char **argv)
+{
+    uint32_t bytes, expected, observed = 0;
+    uint8_t slot = 0;
+    if (argc < 7) return EXIT_INVALIDPARAMETER;
+    bool mos = !strcmp(argv[3], "mos");
+    if ((mos && argc != 7) || (!mos && (argc != 8 || strcmp(argv[3], "vdp") ||
+                                     !script_slot(argv[7], &slot))) ||
+        !script_uint32(argv[5], &bytes) || !script_uint32(argv[6], &expected) ||
+        (mos ? bytes != FLASHSIZE : (!bytes || bytes > 0x140000)) ||
+        !flashproof_begin(argv[2], false))
+        return EXIT_INVALIDPARAMETER;
+
+    FILE *file = fopen(argv[4], "rb");
+    uint8_t error = !file ? 3 : (!script_input(file, mos, bytes, &observed) ? 4 :
+                                (observed != expected ? 1 : 0));
+    if (error) {
+        if (file) fclose(file);
+        if (mos) {
+            flashproof_end();
+            flashproof_finish_mos(bytes, observed, error);
+        } else {
+            flashproof_vdp_error(0xff00 | error);
+            flashproof_end();
+        }
+        return EXIT_INVALIDPARAMETER;
+    }
+    if (mos) {
+        fclose(file);
+        if (!flashproof_end()) {
+            flashproof_finish_mos(bytes, observed, 5);
+            return EXIT_INVALIDPARAMETER;
+        }
+        structured = true;
+        moscrc = observed;
+        prepared_mos_bytes = bytes;
+        update_mos(argv[4]);
+        // update_mos issued its RAM-resident receipt. MOS may have been replaced.
+        while (1) {}
+    }
+
+    bool success = false;
+    if (flashproof_host_capability()) {
+        vdp_ota_unlock();
+        if (flashproof_host_arm(slot, bytes)) {
+            startVDPupdate(file->fhandle, bytes);
+            success = flashproof_host_finish(slot);
+        }
+    } else {
+        flashproof_vdp_error(0xfffd);
+    }
+    fclose(file);
+    return flashproof_end() && success ? 0 : EXIT_INVALIDPARAMETER;
+}
+
+static int scripted_select(int argc, char **argv)
+{
+    uint32_t bytes;
+    uint8_t slot;
+    if (argc != 6 || !script_slot(argv[3], &slot) || !script_uint32(argv[4], &bytes) ||
+        !bytes || bytes > 0x140000 || !flashproof_begin(argv[2], false))
+        return EXIT_INVALIDPARAMETER;
+    bool success = false;
+    if (flashproof_host_capability()) {
+        success = flashproof_host_select(slot, bytes, argv[5]);
+    } else {
+        flashproof_vdp_error(0xfffd);
+    }
+    return flashproof_end() && success ? 0 : EXIT_INVALIDPARAMETER;
+}
+
+int main(int argc, char * argv[]) {
+    if (argc > 1 && !strcmp(argv[1], "script-write")) return scripted_write(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "script-select")) return scripted_select(argc, argv);
     if (argc > 1 && (!strcmp(argv[1], "vdp-stage") ||
             !strcmp(argv[1], "vdp-status") || !strcmp(argv[1], "vdp-activate")))
         return verified_ota(argc, argv);

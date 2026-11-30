@@ -12,6 +12,10 @@ bool flashproof_ready(bool vdp, uint32_t bytes, uint32_t crc);
 bool flashproof_arm_vdp(uint32_t bytes);
 bool flashproof_finish_vdp(void);
 bool flashproof_vdp_error(uint16_t error);
+bool flashproof_host_capability(void);
+bool flashproof_host_arm(uint8_t slot, uint32_t bytes);
+bool flashproof_host_finish(uint8_t slot);
+bool flashproof_host_select(uint8_t slot, uint32_t bytes, const char *digest);
 void flashproof_finish_mos(uint32_t bytes, uint32_t actual_crc, uint8_t status);
 
 #endif
